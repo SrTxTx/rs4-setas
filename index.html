@@ -159,19 +159,52 @@ function packNav(n) {
   });
 }
 const DOT_STEP = 12, DOT_MAX = 24, SCALE = { foot: 0.9, bike: 1.6, car: 2.8 };
+/* Tira os zigue-zagues menores que "tol" metros (Douglas-Peucker). */
+function simplify(p, tol) {
+  if (p.length < 3) return p;
+  const a = p[0], b = p[p.length - 1], dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+  let far = 0, at = 0;
+  for (let i = 1; i < p.length - 1; i++) {
+    const t = len ? Math.max(0, Math.min(1, ((p[i][0] - a[0]) * dx + (p[i][1] - a[1]) * dy) / len / len)) : 0;
+    const d = Math.hypot(p[i][0] - a[0] - t * dx, p[i][1] - a[1] - t * dy);
+    if (d > far) { far = d; at = i; }
+  }
+  return far <= tol ? [a, b] : [...simplify(p.slice(0, at + 1), tol).slice(0, -1), ...simplify(p.slice(at), tol)];
+}
 /* Rota a frente em passos de 12 pixels, com a direcao atual para cima. */
 function routeDots(route, along, mode, turnAt) {
   const here = pointAt(route, along), c = Math.cos(here[1] * Math.PI / 180), k = Math.PI / 180 * 6371000, step = DOT_STEP * SCALE[mode];
-  const rel = d => { const p = pointAt(route, Math.min(route.total, d)); return [(p[0] - here[0]) * k * c, (p[1] - here[1]) * k]; };
-  const ahead = rel(along + step * 2), h = Math.atan2(ahead[0], ahead[1]), out = [];
-  let qx = 0, qy = 0;
-  for (let i = 1; i <= DOT_MAX && along + i * step <= route.total + step / 2; i++) {
-    const [x, y] = rel(along + i * step), tx = x * Math.cos(h) - y * Math.sin(h), ty = x * Math.sin(h) + y * Math.cos(h);
-    const a = ((Math.round(Math.atan2(tx - qx, ty - qy) * 32 / Math.PI) % 64) + 64) % 64;
-    qx += Math.sin(a * Math.PI / 32) * step; qy += Math.cos(a * Math.PI / 32) * step; out.push(a);
+  const flat = p => [(p[0] - here[0]) * k * c, (p[1] - here[1]) * k], end = Math.min(route.total, along + step * (DOT_MAX + 8));
+  let path = [[0, 0]];
+  route.line.forEach((p, i) => { if (route.at[i] > along + 0.5 && route.at[i] < end - 0.5) path.push(flat(p)); });
+  path = simplify([...path, flat(pointAt(route, end))], 6 * SCALE[mode]);
+  /* Direcao: primeiro trecho que nao seja curto demais. */
+  let h = 0;
+  for (let i = 1; i < path.length; i++) {
+    const dx = path[i][0] - path[i - 1][0], dy = path[i][1] - path[i - 1][1];
+    if (Math.hypot(dx, dy) >= step * 0.8 || i === path.length - 1) { h = Math.atan2(dx, dy); break; }
   }
-  const t = Math.round((turnAt - along) / step) - 1;
-  return { dots: out, turn: t >= 0 && t < out.length ? t : -1 };
+  const turned = path.map(([x, y]) => [x * Math.cos(h) - y * Math.sin(h), x * Math.sin(h) + y * Math.cos(h)]);
+  /* Cada passo vai ate onde a rota cruza um circulo de 12 pixels: sem tremer. */
+  const dots = [], spots = [];
+  let q = [0, 0], seg = 1, from = turned[0];
+  while (dots.length < DOT_MAX && seg < turned.length) {
+    const to = turned[seg], dx = to[0] - from[0], dy = to[1] - from[1], fx = from[0] - q[0], fy = from[1] - q[1];
+    const A = dx * dx + dy * dy, B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - step * step, D = B * B - 4 * A * C;
+    const t = A > 0 && D >= 0 ? (-B + Math.sqrt(D)) / (2 * A) : 2;
+    if (t < 0 || t > 1) { from = to; seg++; continue; }
+    from = [from[0] + t * dx, from[1] + t * dy];
+    const a = ((Math.round(Math.atan2(from[0] - q[0], from[1] - q[1]) * 32 / Math.PI) % 64) + 64) % 64;
+    q = [q[0] + Math.sin(a * Math.PI / 32) * step, q[1] + Math.cos(a * Math.PI / 32) * step];
+    dots.push(a); spots.push(q);
+  }
+  let turn = -1;
+  if (turnAt > along && turnAt <= end) {
+    const f = flat(pointAt(route, turnAt)), t = [f[0] * Math.cos(h) - f[1] * Math.sin(h), f[0] * Math.sin(h) + f[1] * Math.cos(h)];
+    let best = step * 1.2;
+    spots.forEach((s, i) => { const d = Math.hypot(s[0] - t[0], s[1] - t[1]); if (d < best) { best = d; turn = i; } });
+  }
+  return { dots, turn };
 }
 
 /* ---------- Navegacao (sem tela, para poder testar) ---------- */
