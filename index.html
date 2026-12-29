@@ -184,10 +184,14 @@ function snap(route, pos, from = 0, to = Infinity) {
 const roundMeters = d => Math.min(9999, d >= 1000 ? Math.round(d / 50) * 50 : d >= 50 ? Math.round(d / 10) * 10 : Math.round(d / 5) * 5);
 /* Acompanha o trajeto: devolve a seta e os metros a mostrar. */
 class Guide {
-  constructor(route, mode) { this.route = route; this.along = 0; this.lost = 0; this.near = mode === "car" ? 500 : mode === "bike" ? 300 : 150; }
+  constructor(route, mode) { this.route = route; this.along = 0; this.lost = 0; this.away = null; this.near = mode === "car" ? 500 : mode === "bike" ? 300 : 150; }
   update(pos, accuracy = 10) {
-    const limit = Math.max(35, Math.min(80, accuracy * 1.5));
+    let limit = Math.max(35, Math.min(80, accuracy * 1.5));
     let s = snap(this.route, pos, this.along - 60, this.along + 400);
+    /* A rota comeca na rua: quem parte de dentro de um terreno ainda nao saiu do caminho. */
+    if (this.away === null) this.away = Math.min(s.off, 150);
+    if (s.off < 20) this.away = 0;
+    if (this.away) limit = Math.max(limit, this.away + 30);
     if (s.off > limit) { const any = snap(this.route, pos, this.along - 60); if (any.off <= limit) s = any; }
     if (s.off > limit) { this.lost++; return { lost: this.lost >= 3, off: s.off }; }
     this.lost = 0; this.along = s.along;
@@ -195,7 +199,7 @@ class Guide {
     if (left <= 15) return { arrived: true, code: 7, meters: 0, street: "Chegada", left: 0 };
     const turn = this.route.turns.find(t => t.at > this.along + 5) || { code: 7, at: this.route.total, street: "" };
     const d = turn.at - this.along;
-    return { code: d > this.near ? 1 : turn.code, next: turn, meters: roundMeters(d), street: turn.street, left };
+    return { code: d > (turn.code === 7 ? 40 : this.near) ? 1 : turn.code, off: s.off, next: turn, meters: roundMeters(d), street: turn.street, left };
   }
 }
 /* Ponto a "d" metros do inicio, para a simulacao. */
@@ -282,7 +286,7 @@ if (typeof document !== "undefined") {
     sending = true;
     const [code, meters] = want;
     try { await transmit(code, meters); if (key !== shown) log(`Relógio: ${NAMES[code]}, ${meters} m`); shown = key; }
-    catch (e) { log("Envio falhou: " + e.message); }
+    catch (e) { log(`Envio falhou (${e.message}). Tentando de novo`); shown = ""; }
     shownAt = Date.now(); sending = false;
   }, 250);
   const NAMES = Object.fromEntries(ARROWS.map(a => [a[0], a[2]])), ICONS = Object.fromEntries(ARROWS.map(a => [a[0], a[1]]));
@@ -295,8 +299,8 @@ if (typeof document !== "undefined") {
     map.on("click", e => { if (!guide) setDest([e.latlng.lng, e.latlng.lat], "Ponto no mapa"); });
   } else $("map").textContent = "O mapa não carregou, mas a navegação funciona.";
 
-  const locate = () => new Promise((ok, no) => navigator.geolocation
-    ? navigator.geolocation.getCurrentPosition(p => ok([p.coords.longitude, p.coords.latitude]), e => no(new Error(e.code === 1 ? "Permita a localização para o Bluefy em Ajustes" : "GPS sem sinal")), { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 })
+  const locate = (wait = 20000) => new Promise((ok, no) => navigator.geolocation
+    ? navigator.geolocation.getCurrentPosition(p => ok([p.coords.longitude, p.coords.latitude]), e => no(new Error(e.code === 1 ? "Permita a localização para o Bluefy em Ajustes" : "GPS sem sinal")), { enableHighAccuracy: true, timeout: wait, maximumAge: 60000 })
     : no(new Error("Este navegador não tem GPS")));
   function drawMe(p) {
     me = p; if (!map) return;
@@ -319,11 +323,14 @@ if (typeof document !== "undefined") {
     if (Date.now() - lastSearch < 1100) return;
     lastSearch = Date.now(); say("Buscando…");
     try {
-      if (!me) { try { drawMe(await locate()); } catch (e) { log(e.message); } }
+      if (!me) { try { drawMe(await locate(6000)); } catch (e) { log(e.message + ". Buscando no Brasil todo"); } }
       const near = me ? `&viewbox=${me[0] - .5},${me[1] + .5},${me[0] + .5},${me[1] - .5}` : "";
-      const list = await getJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=br&accept-language=pt-BR${near}&q=${encodeURIComponent(q)}`);
+      const ask = extra => getJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=br&accept-language=pt-BR${near}${extra}&q=${encodeURIComponent(q)}`);
+      let list = near ? await ask("&bounded=1") : [], far = false;
+      if (!list.length) { if (near) await sleep(1100); list = await ask(""); far = !!near && list.length > 0; }
+      if (me) list.sort((a, b) => metersBetween(me, [+a.lon, +a.lat]) - metersBetween(me, [+b.lon, +b.lat]));
       if (!list.length) return say("Não achei. Tente rua, número e cidade, ou toque no mapa.", true);
-      say("Escolha o destino:");
+      say(far ? "Nada perto de você. Achei só mais longe; confira a cidade:" : "Escolha o destino:", far);
       for (const r of list) {
         const b = document.createElement("button"), p = [+r.lon, +r.lat];
         b.type = "button"; b.textContent = (me ? km(metersBetween(me, p)) + " · " : "") + r.display_name;
@@ -356,13 +363,14 @@ if (typeof document !== "undefined") {
         if (!guide) map.fitBounds(routeLine.getBounds(), { padding: [24, 24] });
       }
       $("go").disabled = $("sim").disabled = false;
-      say(`${dest.name}: ${km(route.total)}, cerca de ${Math.max(1, Math.round(route.seconds / 60))} min`);
+      const min = Math.max(1, Math.round(route.seconds / 60)), time = min < 90 ? `${min} min` : `${Math.round(min / 60)} h`;
+      say(`${dest.name}: ${km(route.total)}, cerca de ${time} ${{ foot: "a pé", bike: "de bicicleta", car: "de carro" }[mode]}${route.total > 150000 ? ". É bem longe: confira se a cidade está certa" : ""}`, route.total > 150000);
       return true;
     } catch (e) { if (id === planning) say("Não deu para calcular a rota: " + e.message, true); return false; }
   }
 
   /* ---------- Trajeto ---------- */
-  let guide = null, watchId = null, simTimer = null, lock = null, lastPlan = 0, rerouting = false;
+  let guide = null, watchId = null, simTimer = null, lock = null, lastPlan = 0, planFrom = null, rerouting = false;
   async function keepOn() { try { lock = await navigator.wakeLock.request("screen"); } catch (e) { log("Deixe o Bloqueio Automático em Nunca"); } }
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && guide) keepOn(); });
 
@@ -374,17 +382,17 @@ if (typeof document !== "undefined") {
     if (s.code) {
       want = [s.code, s.meters];
       $("icon").textContent = ICONS[s.code]; $("dist").textContent = km(s.meters);
-      $("street").textContent = s.arrived ? "Você chegou" : `${s.next.code === 7 ? "Destino" : NAMES[s.next.code]}${s.next.code === 8 && s.next.exit ? `, ${s.next.exit}ª saída` : ""}${s.street && s.next.code !== 7 ? " em " + s.street : ""} · faltam ${km(s.left)}`;
+      $("street").textContent = s.arrived ? "Você chegou" : `${s.next.code === 7 ? "Destino" : NAMES[s.next.code]}${s.next.code === 8 && s.next.exit ? `, ${s.next.exit}ª saída` : ""}${s.street && s.next.code !== 7 ? " em " + s.street : ""} · faltam ${km(s.left)}${s.off > 35 ? `. Você está a ${Math.round(s.off)} m da rua` : ""}`;
     }
     if (s.arrived) { log("Chegou"); stop(true); }
-    else if (s.lost && !simulated && !rerouting && Date.now() - lastPlan > 12000) {
-      rerouting = true; lastPlan = Date.now(); $("street").textContent = "Fora da rota. Recalculando…";
+    else if (s.lost && !simulated && !rerouting && Date.now() - lastPlan > 12000 && (!planFrom || metersBetween(planFrom, p) > 30)) {
+      rerouting = true; lastPlan = Date.now(); planFrom = p; log(`Fora da rota (${Math.round(s.off)} m)`); $("street").textContent = "Fora da rota. Recalculando…";
       if (await plan() && guide) guide = new Guide(route, mode);
       rerouting = false;
     }
   }
   function begin() {
-    guide = new Guide(route, mode); lastPlan = Date.now();
+    guide = new Guide(route, mode); lastPlan = Date.now(); planFrom = me;
     $("setup").hidden = true; $("drive").hidden = false; $("icon").textContent = "…"; $("dist").textContent = ""; $("street").textContent = "Esperando o GPS…";
     keepOn(); if (map) setTimeout(() => map.invalidateSize(), 50);
   }
