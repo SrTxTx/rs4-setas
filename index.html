@@ -32,6 +32,10 @@ button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid
 label{color:var(--dim)}
 input{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px;min-height:48px}
 #results button{text-align:left;font-weight:400;font-size:15px}
+
+.chips{display:flex;gap:8px;overflow-x:auto}
+.chips button{width:auto;flex:none;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}
+#keep button{font-size:14px}
 #map{height:290px;border-radius:12px;background:#20252b;z-index:0}
 .leaflet-container{font:12px/1.4 -apple-system,system-ui,sans-serif}
 #state.ok{color:var(--go)}#state.bad,#msg.bad{color:var(--bad)}
@@ -39,6 +43,7 @@ input{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px s
 #icon{font-size:64px;line-height:1;color:var(--go);text-align:center;grid-row:span 2}
 #dist{font-size:40px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}
 #street{color:var(--dim);overflow-wrap:anywhere}
+#eta{grid-column:1/-1}
 pre{white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,Menlo,monospace;color:var(--dim);margin:0;max-height:260px;overflow:auto}
 [hidden]{display:none!important}
 </style>
@@ -54,17 +59,19 @@ pre{white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,Menlo,
 
 <section id="drive" hidden>
 <div class="stack">
-<div id="now"><div id="icon" aria-hidden="true"></div><div id="dist"></div><div id="street" role="status"></div></div>
+<div id="now"><div id="icon" aria-hidden="true"></div><div id="dist"></div><div id="street" role="status"></div><div id="eta"></div></div>
 <button id="end">Encerrar</button>
 </div>
 </section>
 
 <section class="stack">
 <form id="search" class="stack" role="search"><label for="q">Para onde?</label>
-<div class="find"><input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="Rua, número e cidade"><button>Buscar</button></div></form>
+<div class="find"><input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="Endereço ou link do Maps"><button>Buscar</button></div></form>
+<div id="saved" class="chips" hidden></div>
 <div id="results" class="stack"></div>
 <p id="msg" role="status">Busque um endereço ou toque no mapa.</p>
 <div id="map"></div>
+<div id="keep" class="row" hidden><button data-keep="Casa">Salvar como Casa</button><button data-keep="Trabalho">Salvar como Trabalho</button></div>
 <div id="setup" class="stack">
 <div class="row"><button data-mode="foot">A pé</button><button data-mode="bike">Bicicleta</button><button data-mode="car">Carro</button></div>
 <button class="main" id="go" disabled>Iniciar navegação</button>
@@ -81,7 +88,7 @@ pre{white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,Menlo,
 
 <details><summary>Registro</summary>
 <pre id="log"></pre>
-<button id="copy">Copiar registro</button>
+<div class="row"><button id="copy">Copiar registro</button><button id="wipe">Apagar lugares</button></div>
 </details>
 
 <p style="font-size:14px">O endereço buscado, a partida e o destino vão para os serviços gratuitos do OpenStreetMap. Confira sempre a sinalização da rua.</p>
@@ -93,6 +100,7 @@ pre{white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,Menlo,
 const uuid = n => `0000${n}ff-3c17-d293-8e48-14fe2e4da212`;
 const SERVICE = uuid("01"), WRITE = uuid("02"), INDICATE = uuid("03"), CONFIRM = uuid("04"), NOTIFY = uuid("05");
 const CMD = 26, SLICE = 180, TZ = -3, SHIFT = TZ * 3600 - TZ * 100 * 3600;
+const MARK = 21044; /* 7o dia: diz ao mostrador que isto e navegacao, nao clima */
 const TZ_TAIL = [0xe8, 0x02, 0xd4, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
 const ARROWS = [[1, "↑", "Em frente"], [2, "↱", "Direita"], [3, "↰", "Esquerda"], [4, "↗", "Leve dir."],
                 [5, "↖", "Leve esq."], [6, "↶", "Retorno"], [7, "◎", "Chegada"], [8, "↻", "Rotatória"]];
@@ -101,14 +109,14 @@ function varint(n) { const o = []; while (n > 127) { o.push(n % 128 | 128); n = 
 const num = (f, v) => [...varint(f * 8), ...varint(v)];
 const blob = (f, b) => [...varint(f * 8 + 2), ...varint(b.length), ...b];
 
-function message(arrow, meters, now, city = [82, 111, 116, 97], days = null) {
+function message(arrow, meters, now, city = [82, 111, 116, 97], days = null, texts = null) {
   days = days || Array.from({ length: 7 }, () => [arrow, 30, 20, 60, 5]);
   const midnight = Math.floor((now + TZ * 3600) / 86400) * 86400 - TZ * 3600;
   let body = [];
   days.forEach(([code, high, low, a, b], i) => {
     const stamp = (i ? midnight + i * 86400 : now) + SHIFT;
-    body = body.concat(blob(1, [...num(1, i), ...num(2, code), ...num(3, i ? 0 : meters), ...num(4, 0), ...num(5, 0),
-      ...num(6, 0), ...num(7, high), ...num(8, low), ...num(9, stamp), ...num(10, a), ...num(11, b), ...blob(12, city)]));
+    body = body.concat(blob(1, [...num(1, i), ...num(2, code), ...num(3, i ? (texts && i === 6 ? MARK : 0) : meters), ...num(4, 0), ...num(5, 0),
+      ...num(6, 0), ...num(7, high), ...num(8, low), ...num(9, stamp), ...num(10, a), ...num(11, b), ...blob(12, texts && texts[i] ? texts[i] : city)]));
   });
   return [...num(1, CMD), ...num(2, 0), ...num(3, now), ...blob(27, body), ...TZ_TAIL];
 }
@@ -137,6 +145,34 @@ function reply(p) {
   return { cmd, err };
 }
 
+
+/* ---------- Dados extras para o mostrador ---------- */
+/* 60 valores de 0 a 63 viram 4 textos: "RS", parte, sequencia, 15 valores, soma. */
+function packNav(n) {
+  const v = new Array(60).fill(0), put = (i, len, x) => { x = Math.max(0, Math.min(64 ** len - 1, Math.round(x))); while (len--) { v[i + len] = x % 64; x = Math.floor(x / 64); } };
+  put(0, 1, 1); put(1, 1, n.next); put(2, 2, n.nextM / 5); put(4, 3, n.left / 10); put(7, 2, n.eta); put(9, 2, n.sent);
+  put(11, 1, n.dots.length); put(12, 1, n.turn < 0 ? 63 : n.turn); n.dots.forEach((d, i) => put(13 + i, 1, d));
+  put(53, 1, n.arrow); put(54, 3, n.meters); put(57, 1, n.urgent ? 1 : 0);
+  return [0, 1, 2, 3].map(part => {
+    const t = [48 + part, 48 + n.seq % 64, ...v.slice(part * 15, part * 15 + 15).map(x => x + 48)];
+    return [82, 83, ...t, 48 + t.reduce((a, b) => a + b, 0) % 64];
+  });
+}
+const DOT_STEP = 8, DOT_MAX = 40, SCALE = { foot: 0.9, bike: 1.6, car: 2.8 };
+/* Rota a frente em passos de 8 pixels, com a direcao atual para cima. */
+function routeDots(route, along, mode, turnAt) {
+  const here = pointAt(route, along), c = Math.cos(here[1] * Math.PI / 180), k = Math.PI / 180 * 6371000, step = DOT_STEP * SCALE[mode];
+  const rel = d => { const p = pointAt(route, Math.min(route.total, d)); return [(p[0] - here[0]) * k * c, (p[1] - here[1]) * k]; };
+  const ahead = rel(along + step * 2), h = Math.atan2(ahead[0], ahead[1]), out = [];
+  let qx = 0, qy = 0;
+  for (let i = 1; i <= DOT_MAX && along + i * step <= route.total + step / 2; i++) {
+    const [x, y] = rel(along + i * step), tx = x * Math.cos(h) - y * Math.sin(h), ty = x * Math.sin(h) + y * Math.cos(h);
+    const a = ((Math.round(Math.atan2(tx - qx, ty - qy) * 32 / Math.PI) % 64) + 64) % 64;
+    qx += Math.sin(a * Math.PI / 32) * step; qy += Math.cos(a * Math.PI / 32) * step; out.push(a);
+  }
+  const t = Math.round((turnAt - along) / step) - 1;
+  return { dots: out, turn: t >= 0 && t < out.length ? t : -1 };
+}
 
 /* ---------- Navegacao (sem tela, para poder testar) ---------- */
 const metersBetween = (a, b) => {
@@ -196,10 +232,13 @@ class Guide {
     if (s.off > limit) { this.lost++; return { lost: this.lost >= 3, off: s.off }; }
     this.lost = 0; this.along = s.along;
     const left = this.route.total - this.along;
-    if (left <= 15) return { arrived: true, code: 7, meters: 0, street: "Chegada", left: 0 };
+    if (left <= 15) return { arrived: true, code: 7, meters: 0, street: "Chegada", left: 0, urgent: true, after: 0, afterM: 0, turnAt: this.route.total };
     const turn = this.route.turns.find(t => t.at > this.along + 5) || { code: 7, at: this.route.total, street: "" };
-    const d = turn.at - this.along;
-    return { code: d > (turn.code === 7 ? 40 : this.near) ? 1 : turn.code, off: s.off, next: turn, meters: roundMeters(d), street: turn.street, left };
+    const d = turn.at - this.along, straight = d > (turn.code === 7 ? 40 : this.near);
+    const then = this.route.turns[this.route.turns.indexOf(turn) + 1];
+    const gap = then ? then.at - turn.at : Infinity;
+    return { code: straight ? 1 : turn.code, off: s.off, turnAt: turn.at, urgent: !straight && d <= (this.near > 150 ? 100 : 30),
+      after: straight ? turn.code : gap <= this.near ? then.code : 0, afterM: straight ? 0 : gap <= this.near ? roundMeters(gap) : 0, next: turn, meters: roundMeters(d), street: turn.street, left };
   }
 }
 /* Ponto a "d" metros do inicio, para a simulacao. */
@@ -222,7 +261,7 @@ if (typeof document !== "undefined") {
 
   /* ---------- Relogio ---------- */
   let device = null, write = null, confirmCh = null, waiting = null, receipts = Promise.resolve();
-  let want = null, shown = "", shownAt = 0, sending = false;
+  let want = null, detail = null, told = "", shown = "", shownAt = 0, sending = false;
 
   function onData(ev) {
     const v = ev.target.value, d = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
@@ -266,8 +305,13 @@ if (typeof document !== "undefined") {
       state("Conectando…"); await open();
     } catch (e) { write = null; state(`Não conectou: ${e.message || e}`, "bad"); }
   }
-  async function transmit(code, meters) {
-    const f = frame(message(code, meters, Math.floor(Date.now() / 1000)));
+  let seq = 0;
+  async function transmit(code, meters, extra) {
+    const d = new Date(), sent = d.getHours() * 60 + d.getMinutes(), x = extra || {};
+    seq = (seq + 1) % 64;
+    const texts = packNav({ arrow: code, meters, urgent: x.urgent, next: x.next || 0, nextM: x.nextM || 0, left: x.left || 0,
+      eta: x.eta ?? 4095, sent, dots: x.dots || [], turn: x.turn ?? -1, seq });
+    const f = frame(message(code, meters, Math.floor(d / 1000), undefined, null, texts));
     const answer = new Promise(r => { waiting = r; });
     for (let i = 0; i < f.length; i += SLICE) {
       const part = f.slice(i, i + SLICE);
@@ -281,11 +325,11 @@ if (typeof document !== "undefined") {
   /* So o valor mais novo interessa: o relogio rele o dado a cada 3 s. */
   setInterval(async () => {
     if (!write || !want || sending) return;
-    const key = want.join(), age = Date.now() - shownAt;
-    if (age < 1500 || (key === shown && age < 20000)) return;
+    const key = want.join() + (detail ? "/" + Math.round(detail.along / 8) : ""), age = Date.now() - shownAt;
+    if (age < 900 || (key === shown && age < 20000)) return;
     sending = true;
     const [code, meters] = want;
-    try { await transmit(code, meters); if (key !== shown) log(`Relógio: ${NAMES[code]}, ${meters} m`); shown = key; }
+    try { await transmit(code, meters, detail); if (want && want.join() !== told) { told = want.join(); log(`Relógio: ${NAMES[code]}, ${meters} m`); } shown = key; }
     catch (e) { log(`Envio falhou (${e.message}). Tentando de novo`); shown = ""; }
     shownAt = Date.now(); sending = false;
   }, 250);
@@ -318,8 +362,10 @@ if (typeof document !== "undefined") {
     ev.preventDefault();
     const q = $("q").value.trim(); if (!q) return;
     $("q").blur(); $("results").textContent = "";
-    const pair = q.match(/^(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)$/);
-    if (pair) return setDest([+pair[2], +pair[1]], "Coordenada");
+    const pair = q.match(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/) || q.match(/[?&](?:q|query|destination|daddr)=(-?\d{1,2}\.\d+)(?:,|%2C)(-?\d{1,3}\.\d+)/i)
+      || q.match(/@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/) || q.match(/^(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)$/);
+    if (!pair && /goo\.gl|maps\.app/.test(q)) return say("Link curto do Google não abre aqui. No Maps, segure o dedo no lugar e copie as coordenadas.", true);
+    if (pair) return setDest([+pair[2], +pair[1]], "Lugar colado");
     if (Date.now() - lastSearch < 1100) return;
     lastSearch = Date.now(); say("Buscando…");
     try {
@@ -340,10 +386,29 @@ if (typeof document !== "undefined") {
     } catch (e) { say("A busca falhou: " + e.message, true); }
   }
   function setDest(p, name) {
-    dest = { p, name };
+    dest = { p, name }; $("keep").hidden = false; remember();
     if (map) { if (destPin) destPin.setLatLng([p[1], p[0]]); else destPin = L.marker([p[1], p[0]]).addTo(map); }
     plan();
   }
+  const read = (k, other) => { try { return JSON.parse(load(k)) || other; } catch (e) { return other; } };
+  let places = read("rs4-lugares", {}), recent = read("rs4-recentes", []);
+  function remember() {
+    recent = [dest, ...recent.filter(r => metersBetween(r.p, dest.p) > 30)].slice(0, 4);
+    save("rs4-recentes", JSON.stringify(recent)); saved();
+  }
+  function saved() {
+    const box = $("saved"), items = [...["Casa", "Trabalho"].filter(k => places[k]).map(k => [k, places[k]]), ...recent.map(r => [r.name, r])];
+    box.textContent = "";
+    items.forEach(([label, place]) => {
+      const b = document.createElement("button"); b.type = "button"; b.textContent = label;
+      b.onclick = () => setDest(place.p, places[label] === place ? label : place.name); box.append(b);
+    });
+    box.hidden = !items.length;
+  }
+  document.querySelectorAll("[data-keep]").forEach(b => { b.onclick = () => {
+    if (!dest) return; places[b.dataset.keep] = { p: dest.p, name: dest.name }; save("rs4-lugares", JSON.stringify(places)); saved(); say(`${b.dataset.keep} salvo neste iPhone`);
+  }; });
+  $("wipe").onclick = () => { places = {}; recent = []; save("rs4-lugares", "{}"); save("rs4-recentes", "[]"); saved(); say("Lugares apagados"); };
   let planning = 0;
   async function plan() {
     if (!dest) return false;
@@ -380,7 +445,10 @@ if (typeof document !== "undefined") {
     drawMe(p); if (map) map.setView([p[1], p[0]], Math.max(map.getZoom(), 16), { animate: false });
     const s = guide.update(p, accuracy);
     if (s.code) {
+      const secs = guide.route.seconds * s.left / guide.route.total, at = new Date(Date.now() + secs * 1000), line = routeDots(guide.route, guide.along, mode, s.turnAt);
       want = [s.code, s.meters];
+      detail = { urgent: s.urgent, next: s.after, nextM: s.afterM, left: s.left, eta: at.getHours() * 60 + at.getMinutes(), dots: line.dots, turn: line.turn, along: guide.along };
+      $("eta").textContent = s.arrived ? "" : `Chegada às ${at.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}${s.after && s.afterM ? ` · depois ${NAMES[s.after].toLowerCase()} em ${s.afterM} m` : ""}`;
       $("icon").textContent = ICONS[s.code]; $("dist").textContent = km(s.meters);
       $("street").textContent = s.arrived ? "Você chegou" : `${s.next.code === 7 ? "Destino" : NAMES[s.next.code]}${s.next.code === 8 && s.next.exit ? `, ${s.next.exit}ª saída` : ""}${s.street && s.next.code !== 7 ? " em " + s.street : ""} · faltam ${km(s.left)}${s.off > 35 ? `. Você está a ${Math.round(s.off)} m da rua` : ""}`;
     }
@@ -393,7 +461,7 @@ if (typeof document !== "undefined") {
   }
   function begin() {
     guide = new Guide(route, mode); lastPlan = Date.now(); planFrom = me;
-    $("setup").hidden = true; $("drive").hidden = false; $("icon").textContent = "…"; $("dist").textContent = ""; $("street").textContent = "Esperando o GPS…";
+    $("setup").hidden = true; $("drive").hidden = false; $("icon").textContent = "…"; $("dist").textContent = ""; $("street").textContent = "Esperando o GPS…"; $("eta").textContent = "";
     keepOn(); if (map) setTimeout(() => map.invalidateSize(), 50);
   }
   function stop(arrived) {
@@ -401,7 +469,7 @@ if (typeof document !== "undefined") {
     clearInterval(simTimer); watchId = simTimer = guide = null;
     if (lock) { lock.release().catch(() => {}); lock = null; }
     $("end").textContent = arrived ? "Novo destino" : "Encerrar";
-    if (!arrived) { want = null; $("setup").hidden = false; $("drive").hidden = true; $("end").textContent = "Encerrar"; if (map) map.invalidateSize(); }
+    if (!arrived) { want = detail = null; $("setup").hidden = false; $("drive").hidden = true; $("end").textContent = "Encerrar"; if (map) map.invalidateSize(); }
   }
   $("go").onclick = () => {
     begin();
@@ -422,7 +490,7 @@ if (typeof document !== "undefined") {
   function setMode(m) { mode = m; save("rs4-modo", m); document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === m)); }
   document.querySelectorAll("[data-mode]").forEach(b => { b.onclick = () => { setMode(b.dataset.mode); plan(); }; });
   setMode(["foot", "bike", "car"].includes(load("rs4-modo")) ? load("rs4-modo") : "foot");
-  $("search").onsubmit = search;
+  $("search").onsubmit = search; saved();
   $("connect").onclick = () => connect(false);
   $("all").onclick = () => connect(true);
   $("here").onclick = async () => { try { say("Procurando sua posição…"); drawMe(await locate()); if (map) map.setView([me[1], me[0]], 16); say("Agora busque ou toque no mapa para escolher o destino."); } catch (e) { say(e.message, true); } };
@@ -437,7 +505,7 @@ if (typeof document !== "undefined") {
     const m = Number($("meters").value);
     if (!Number.isInteger(m) || m < 0 || m > 9999) return log("Use um número inteiro de 0 a 9999");
     if (!write) return log("Conecte o relógio primeiro");
-    want = [arrow, m];
+    want = [arrow, m]; detail = null;
   };
   $("copy").onclick = async () => {
     try { await navigator.clipboard.writeText($("log").textContent); $("copy").textContent = "Copiado"; }
