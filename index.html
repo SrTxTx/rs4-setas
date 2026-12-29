@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Setas no RS4 Plus</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0d10;--card:#161a1f;--line:#2a3038;--ink:#f2f5f7;--dim:#97a1ab;--go:#22d37a;--bad:#ff7a6b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 -apple-system,system-ui,sans-serif;padding:max(16px,env(safe-area-inset-top)) 16px 40px}
+main{max-width:520px;margin:auto}
+h1{font-size:24px;margin:8px 0 2px}
+h2{font-size:17px;margin:0 0 12px}
+p{margin:0 0 12px;color:var(--dim)}
+section{background:var(--card);border-radius:16px;padding:16px;margin-top:14px}
+button{font:inherit;font-weight:600;color:var(--ink);background:#222932;border:1px solid var(--line);border-radius:12px;min-height:48px;padding:10px 12px;width:100%}
+button.main{background:var(--go);border-color:var(--go);color:#04210f}
+button:disabled{opacity:.4}
+button[aria-pressed=true]{border-color:var(--go);box-shadow:inset 0 0 0 1px var(--go)}
+button:focus-visible,input:focus-visible{outline:3px solid #7db8ff;outline-offset:2px}
+.stack{display:grid;gap:10px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.grid button{font-size:13px;padding:8px 2px;line-height:1.2}
+.grid b{display:block;font-size:24px;line-height:1.3}
+label{display:block;margin:16px 0 6px;color:var(--dim)}
+input{width:100%;font:inherit;font-size:22px;font-weight:700;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:12px}
+#state{font-weight:600;color:var(--ink)}
+#state.ok{color:var(--go)}#state.bad{color:var(--bad)}
+pre{white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,Menlo,monospace;color:var(--dim);margin:0 0 12px;max-height:260px;overflow:auto}
+</style>
+</head>
+<body>
+<main>
+<h1>Setas no RS4 Plus</h1>
+<p>Teste da ligação entre o iPhone e o relógio.</p>
+
+<section>
+<h2>1. Conectar</h2>
+<p id="state" role="status">Desconectado</p>
+<div class="stack">
+<button class="main" id="connect">Conectar ao relógio</button>
+<button id="all">Não achou? Mostrar todos os aparelhos</button>
+</div>
+</section>
+
+<section>
+<h2>2. Mandar uma seta</h2>
+<div class="grid" id="arrows"></div>
+<label for="meters">Metros (0 a 9999)</label>
+<input id="meters" type="number" inputmode="numeric" min="0" max="9999" value="200">
+<div class="stack">
+<button class="main" id="send" disabled>Enviar ao relógio</button>
+<button id="demo" disabled>Simular um trajeto</button>
+</div>
+</section>
+
+<section>
+<h2>3. Testar o GPS</h2>
+<p>A posição fica só neste aparelho.</p>
+<button id="gps">Testar GPS por 15 segundos</button>
+</section>
+
+<section>
+<h2>Registro</h2>
+<pre id="log"></pre>
+<button id="copy">Copiar registro</button>
+</section>
+</main>
+<script>
+"use strict";
+/* Protocolo observado no Haylou RS4 Plus (LS11). Comando 26 = clima.
+   O comando 27 e a restauracao de fabrica: nunca enviar. */
+const uuid = n => `0000${n}ff-3c17-d293-8e48-14fe2e4da212`;
+const SERVICE = uuid("01"), WRITE = uuid("02"), INDICATE = uuid("03"), CONFIRM = uuid("04"), NOTIFY = uuid("05");
+const CMD = 26, SLICE = 180, TZ = -3, SHIFT = TZ * 3600 - TZ * 100 * 3600;
+const TZ_TAIL = [0xe8, 0x02, 0xd4, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+const ARROWS = [[1, "↑", "Em frente"], [2, "↱", "Direita"], [3, "↰", "Esquerda"], [4, "↗", "Leve dir."],
+                [5, "↖", "Leve esq."], [6, "↶", "Retorno"], [7, "◎", "Chegada"], [8, "↻", "Rotatória"]];
+
+function varint(n) { const o = []; while (n > 127) { o.push(n % 128 | 128); n = Math.floor(n / 128); } o.push(n); return o; }
+const num = (f, v) => [...varint(f * 8), ...varint(v)];
+const blob = (f, b) => [...varint(f * 8 + 2), ...varint(b.length), ...b];
+
+function message(arrow, meters, now, city = [82, 111, 116, 97], days = null) {
+  days = days || Array.from({ length: 7 }, () => [arrow, 30, 20, 60, 5]);
+  const midnight = Math.floor((now + TZ * 3600) / 86400) * 86400 - TZ * 3600;
+  let body = [];
+  days.forEach(([code, high, low, a, b], i) => {
+    const stamp = (i ? midnight + i * 86400 : now) + SHIFT;
+    body = body.concat(blob(1, [...num(1, i), ...num(2, code), ...num(3, i ? 0 : meters), ...num(4, 0), ...num(5, 0),
+      ...num(6, 0), ...num(7, high), ...num(8, low), ...num(9, stamp), ...num(10, a), ...num(11, b), ...blob(12, city)]));
+  });
+  return [...num(1, CMD), ...num(2, 0), ...num(3, now), ...blob(27, body), ...TZ_TAIL];
+}
+function crc16(bytes) {
+  let c = 0;
+  for (const b of bytes) { c ^= b << 8; for (let i = 0; i < 8; i++) c = (c & 0x8000 ? c << 1 ^ 0x1021 : c << 1) & 0xffff; }
+  return c;
+}
+function frame(p) {
+  const c = crc16(p), h = [0x7e, 0x6d, 3, p.length & 255, p.length >> 8, c & 255, c >> 8];
+  const s = h.reduce((x, y) => x + y, 0) & 0xffff;
+  return Uint8Array.from([...h, s & 255, s >> 8, ...p]);
+}
+/* Le "comando" e "erro" (campo 48) de uma resposta. */
+function reply(p) {
+  let i = 0, cmd = null, err = null;
+  const read = () => { let v = 0, m = 1, b; do { if (i >= p.length) throw 0; b = p[i++]; v += (b & 127) * m; m *= 128; } while (b & 128); return v; };
+  try {
+    while (i < p.length) {
+      const key = read(), f = Math.floor(key / 8), w = key % 8;
+      if (w === 0) { const v = read(); if (f === 1) cmd = v; }
+      else if (w === 2) { const n = read(); if (f === 48 && p[i] === 8) err = p[i + 1]; i += n; }
+      else break;
+    }
+  } catch (e) { /* resposta incompleta */ }
+  return { cmd, err };
+}
+
+if (typeof document !== "undefined") {
+  const $ = id => document.getElementById(id), sleep = ms => new Promise(r => setTimeout(r, ms));
+  let device, write, confirmCh, waiting = null, busy = false, arrow = 2, running = false, lock = null;
+  const log = t => { $("log").textContent += `${new Date().toLocaleTimeString("pt-BR")} ${t}\n`; $("log").scrollTop = 1e6; };
+  const state = (t, c = "") => { $("state").textContent = t; $("state").className = c; log(t); };
+  const enable = on => { $("send").disabled = $("demo").disabled = !on; };
+
+  ARROWS.forEach(([code, icon, name]) => {
+    const b = document.createElement("button");
+    b.innerHTML = `<b aria-hidden="true">${icon}</b>${name}`;
+    b.setAttribute("aria-pressed", code === arrow);
+    b.onclick = () => { arrow = code; [...$("arrows").children].forEach(x => x.setAttribute("aria-pressed", x === b)); };
+    $("arrows").append(b);
+  });
+
+  function onData(ev) {
+    const v = ev.target.value, d = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+    if (d.length === 7 && d[0] === 0x66 && d[1] === 0x77) {
+      const copy = d.slice();
+      receipts = receipts.then(() => confirmCh.writeValueWithResponse ? confirmCh.writeValueWithResponse(copy) : confirmCh.writeValue(copy))
+        .catch(e => log("Aviso no recibo: " + e.message));
+    } else if (d[0] === 0x7e && d[1] === 0x6d) {
+      const r = reply(d.slice(9));
+      if (r.cmd === CMD && waiting) { waiting(r.err); waiting = null; }
+    }
+  }
+  let receipts = Promise.resolve();
+
+  async function connect(all) {
+    if (!navigator.bluetooth) return state("Este navegador não fala Bluetooth. Abra a página no Bluefy.", "bad");
+    try {
+      state("Procurando…");
+      device = await navigator.bluetooth.requestDevice(all
+        ? { acceptAllDevices: true, optionalServices: [SERVICE] }
+        : { filters: [{ namePrefix: "HAYLOU" }, { namePrefix: "Haylou" }], optionalServices: [SERVICE] });
+      state(`Conectando a ${device.name || "aparelho sem nome"}…`);
+      device.addEventListener("gattserverdisconnected", () => { enable(false); state("O relógio desconectou", "bad"); });
+      const service = await (await device.gatt.connect()).getPrimaryService(SERVICE);
+      write = await service.getCharacteristic(WRITE);
+      confirmCh = await service.getCharacteristic(CONFIRM);
+      for (const id of [INDICATE, NOTIFY]) {
+        const ch = await service.getCharacteristic(id);
+        ch.addEventListener("characteristicvaluechanged", onData);
+        await ch.startNotifications();
+      }
+      try { lock = await navigator.wakeLock.request("screen"); log("Tela mantida ligada"); } catch (e) { log("Sem controle da tela: deixe o bloqueio automático desligado"); }
+      enable(true); state("Conectado", "ok");
+    } catch (e) { enable(false); state(`Falhou: ${e.name || ""} ${e.message || e}`, "bad"); }
+  }
+
+  async function send(code, meters) {
+    if (busy) return false;
+    busy = true;
+    try {
+      const f = frame(message(code, meters, Math.floor(Date.now() / 1000)));
+      const answer = new Promise(r => { waiting = r; });
+      for (let i = 0; i < f.length; i += SLICE) {
+        const part = f.slice(i, i + SLICE);
+        await (write.writeValueWithoutResponse ? write.writeValueWithoutResponse(part) : write.writeValue(part));
+        await sleep(15);
+      }
+      const err = await Promise.race([answer, sleep(6000).then(() => "sem resposta")]);
+      waiting = null;
+      const name = ARROWS.find(a => a[0] === code)[2];
+      log(`${name}, ${meters} m: ${err === 0 ? "aceito" : err === "sem resposta" ? err : "recusado, erro " + err}`);
+      return err === 0;
+    } catch (e) { log("Erro ao enviar: " + e.message); return false; }
+    finally { busy = false; }
+  }
+
+  $("connect").onclick = () => connect(false);
+  $("all").onclick = () => connect(true);
+  $("send").onclick = () => {
+    const m = Number($("meters").value);
+    if (!Number.isInteger(m) || m < 0 || m > 9999) return log("Use um número inteiro de 0 a 9999");
+    send(arrow, m);
+  };
+  $("demo").onclick = async () => {
+    if (running) { running = false; return; }
+    running = true; $("demo").textContent = "Parar simulação";
+    for (const [c, m] of [[1, 350], [2, 200], [2, 100], [2, 30], [3, 180], [3, 60], [8, 120], [4, 80], [7, 0]]) {
+      if (!running || !await send(c, m)) break;
+      await sleep(6000);
+    }
+    running = false; $("demo").textContent = "Simular um trajeto"; log("Fim da simulação");
+  };
+  $("gps").onclick = () => {
+    if (!navigator.geolocation) return log("Sem GPS neste navegador");
+    let n = 0; $("gps").disabled = true; log("GPS: esperando posição");
+    const id = navigator.geolocation.watchPosition(p => { n++; log(`GPS: leitura ${n}, precisão de ${Math.round(p.coords.accuracy)} m`); },
+      e => log("GPS falhou: " + e.message), { enableHighAccuracy: true, maximumAge: 0 });
+    setTimeout(() => { navigator.geolocation.clearWatch(id); $("gps").disabled = false; log(`GPS: fim, ${n} leituras`); }, 15000);
+  };
+  $("copy").onclick = async () => {
+    try { await navigator.clipboard.writeText($("log").textContent); $("copy").textContent = "Copiado"; }
+    catch (e) { getSelection().selectAllChildren($("log")); $("copy").textContent = "Selecionado: toque em Copiar"; }
+    setTimeout(() => { $("copy").textContent = "Copiar registro"; }, 2500);
+  };
+  log(navigator.bluetooth ? "Bluetooth disponível" : "Bluetooth não disponível neste navegador");
+}
+</script>
+</body>
+</html>
