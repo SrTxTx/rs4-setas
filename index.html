@@ -150,7 +150,7 @@ function reply(p) {
 /* 60 valores de 0 a 63 viram 4 textos: "RS", parte, sequencia, 15 valores, soma. */
 function packNav(n) {
   const v = new Array(60).fill(0), put = (i, len, x) => { x = Math.max(0, Math.min(64 ** len - 1, Math.round(x))); while (len--) { v[i + len] = x % 64; x = Math.floor(x / 64); } };
-  put(0, 1, 1); put(1, 1, n.next); put(2, 2, n.nextM / 5); put(4, 3, n.left / 10); put(7, 2, n.eta); put(9, 2, n.sent);
+  put(0, 1, 2); put(1, 1, n.next); put(2, 2, n.nextM / 5); put(4, 3, n.left / 10); put(7, 2, n.eta); put(9, 2, n.sent);
   put(11, 1, n.dots.length); put(12, 1, n.turn < 0 ? 63 : n.turn); n.dots.forEach((d, i) => put(13 + i, 1, d));
   put(53, 1, n.arrow); put(54, 3, n.meters); put(57, 1, n.urgent ? 1 : 0);
   return [0, 1, 2, 3].map(part => {
@@ -158,8 +158,8 @@ function packNav(n) {
     return [82, 83, ...t, 48 + t.reduce((a, b) => a + b, 0) % 64];
   });
 }
-const DOT_STEP = 8, DOT_MAX = 40, SCALE = { foot: 0.9, bike: 1.6, car: 2.8 };
-/* Rota a frente em passos de 8 pixels, com a direcao atual para cima. */
+const DOT_STEP = 12, DOT_MAX = 24, SCALE = { foot: 0.9, bike: 1.6, car: 2.8 };
+/* Rota a frente em passos de 12 pixels, com a direcao atual para cima. */
 function routeDots(route, along, mode, turnAt) {
   const here = pointAt(route, along), c = Math.cos(here[1] * Math.PI / 180), k = Math.PI / 180 * 6371000, step = DOT_STEP * SCALE[mode];
   const rel = d => { const p = pointAt(route, Math.min(route.total, d)); return [(p[0] - here[0]) * k * c, (p[1] - here[1]) * k]; };
@@ -325,7 +325,7 @@ if (typeof document !== "undefined") {
   /* So o valor mais novo interessa: o relogio rele o dado a cada 3 s. */
   setInterval(async () => {
     if (!write || !want || sending) return;
-    const key = want.join() + (detail ? "/" + Math.round(detail.along / 8) : ""), age = Date.now() - shownAt;
+    const key = want.join() + (detail ? "/" + Math.round(detail.along / 5) : ""), age = Date.now() - shownAt;
     if (age < 900 || (key === shown && age < 20000)) return;
     sending = true;
     const [code, meters] = want;
